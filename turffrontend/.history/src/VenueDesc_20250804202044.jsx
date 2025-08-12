@@ -1,0 +1,194 @@
+import React, { useState, useEffect, useCallback } from "react";
+import axios from "axios";
+import { useParams, Link } from "react-router-dom";
+
+// Helper function to format date to YYYY-MM-DD
+const formatDate = (date) => {
+  const d = new Date(date);
+  let month = '' + (d.getMonth() + 1);
+  let day = '' + d.getDate();
+  const year = d.getFullYear();
+
+  if (month.length < 2) month = '0' + month;
+  if (day.length < 2) day = '0' + day;
+
+  return [year, month, day].join('-');
+};
+
+// Helper function to generate time slots, now outside the component
+const generateTimeSlots = (open, close, booked) => {
+  const slots = [];
+  if (typeof open !== 'string' || typeof close !== 'string') {
+    console.error("Invalid open/close times provided:", open, close);
+    return [];
+  }
+  let openHour = parseInt(open.split(':')[0]);
+  let closeHour = parseInt(close.split(':')[0]);
+  if (closeHour < openHour) {
+    closeHour += 24;
+  }
+  for (let hour = openHour; hour < closeHour; hour++) {
+    const currentHour = hour % 24;
+    const timeString = `${currentHour.toString().padStart(2, '0')}:00`;
+    slots.push({
+      time: timeString,
+      isBooked: booked.includes(`${timeString}:00`),
+    });
+  }
+  return slots;
+};
+
+
+const VenueDesc = () => {
+  const { id } = useParams();
+  const [venue, setVenue] = useState(null);
+  const [images, setImages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const [isBookingMode, setIsBookingMode] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(formatDate(new Date()));
+  const [timeSlots, setTimeSlots] = useState([]);
+  const [selectedSlot, setSelectedSlot] = useState(null);
+  const [duration, setDuration] = useState(1);
+  const [bookingStatus, setBookingStatus] = useState('');
+
+  // Memoize the fetch function with useCallback
+  const fetchBookedSlots = useCallback(async () => {
+    if (!venue) return;
+    try {
+      const response = await axios.get(`http://localhost:8080/api/bookings/venue/${id}/date/${selectedDate}`);
+      const bookedTimes = response.data;
+      const allSlots = generateTimeSlots(venue.openTime, venue.closeTime, bookedTimes);
+      setTimeSlots(allSlots);
+    } catch (err) {
+      console.error("Failed to fetch booked slots:", err);
+    }
+  }, [id, selectedDate, venue]);
+
+
+  // Fetch venue details and images
+  useEffect(() => {
+    const fetchVenueData = async () => {
+      // ... (existing fetch logic)
+    };
+    fetchVenueData();
+  }, [id]);
+
+  // Fetch available slots when booking mode is active
+  useEffect(() => {
+    if (isBookingMode) {
+      fetchBookedSlots();
+    }
+  }, [isBookingMode, fetchBookedSlots]);
+
+  const handleBooking = async () => {
+    if (!selectedSlot) {
+      setBookingStatus('Please select a start time.');
+      return;
+    }
+    
+    const startTime = selectedSlot;
+    const startHour = parseInt(startTime.split(':')[0]);
+    const endTime = `${(startHour + duration).toString().padStart(2, '0')}:00:00`;
+
+    // Client-side check for multi-hour booking conflicts
+    for (let i = 0; i < duration; i++) {
+        const checkHour = startHour + i;
+        const checkTime = `${checkHour.toString().padStart(2, '0')}:00`;
+        const slotIsBooked = timeSlots.find(slot => slot.time === checkTime)?.isBooked;
+        if (slotIsBooked) {
+            setBookingStatus(`Booking failed: Slot at ${checkTime} is unavailable.`);
+            return;
+        }
+    }
+
+    const bookingDetails = {
+      user: { id: 2 }, // Hardcoding user ID for now
+      venue: { venueId: parseInt(id) },
+      bookingDate: selectedDate,
+      startTime: `${startTime}:00`,
+      endTime: endTime,
+    };
+
+    try {
+      setBookingStatus('Booking in progress...');
+      await axios.post('http://localhost:8080/api/bookings', bookingDetails);
+      setBookingStatus('Booking successful!');
+      setSelectedSlot(null);
+
+      // --- THIS IS THE FIX ---
+      // After a successful booking, immediately re-fetch the booked slots
+      // to update the UI and show the newly booked slot as disabled.
+      fetchBookedSlots();
+
+    } catch (err) {
+      setBookingStatus(err.response?.data || 'Booking failed. Please try again.');
+    }
+  };
+
+  if (loading) return <div className="text-center mt-10">Loading details...</div>;
+  if (error) return <div className="text-center mt-10 text-red-500">{error}</div>;
+  if (!venue) return <div className="text-center mt-10">Venue not found.</div>;
+
+  const mainImageUrl = images.length > 0 ? images[0].imgUrl : `https://placehold.co/1200x600/34495e/ecf0f1?text=${encodeURIComponent(venue.name)}`;
+  const totalCost = venue.hourlyRate * duration;
+
+  return (
+    <div className="bg-gray-100 min-h-screen p-4 sm:p-8">
+      <div className="max-w-4xl mx-auto">
+        <Link to="/" className="text-blue-500 hover:underline mb-6 inline-block">&larr; Back to all venues</Link>
+        <div className="bg-white rounded-lg shadow-xl overflow-hidden">
+          <img src={mainImageUrl} alt={venue.name} className="w-full h-64 md:h-96 object-cover" />
+          <div className="p-8">
+            <h1 className="text-4xl font-bold text-gray-800 mb-4">{venue.name}</h1>
+            
+            {isBookingMode ? (
+              // --- BOOKING VIEW ---
+              <div className="bg-gray-50 p-6 rounded-lg border">
+                <h2 className="text-2xl font-bold text-center mb-4">Book a Slot</h2>
+                <div className="mb-4">
+                  <label htmlFor="date-picker" className="block font-semibold mb-2">Select Date:</label>
+                  <input type="date" id="date-picker" value={selectedDate} min={formatDate(new Date())} onChange={(e) => setSelectedDate(e.target.value)} className="w-full p-2 border rounded" />
+                </div>
+                
+                <div className="mb-4">
+                  <label htmlFor="duration-select" className="block font-semibold mb-2">Select Duration:</label>
+                  <select id="duration-select" value={duration} onChange={(e) => setDuration(Number(e.target.value))} className="w-full p-2 border rounded">
+                    <option value={1}>1 Hour</option>
+                    <option value={2}>2 Hours</option>
+                    <option value={3}>3 Hours</option>
+                  </select>
+                </div>
+
+                <div className="mb-4">
+                  <h3 className="font-semibold mb-2">Select Start Time:</h3>
+                  {timeSlots.length > 0 ? (
+                    <div className="grid grid-cols-3 gap-2">
+                      {timeSlots.map(slot => (
+                        <button key={slot.time} onClick={() => setSelectedSlot(slot.time)} disabled={slot.isBooked} className={`p-2 rounded border text-center text-sm ${slot.isBooked ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : selectedSlot === slot.time ? 'bg-blue-600 text-white border-blue-600' : 'bg-white hover:bg-blue-100'}`}>
+                          {slot.time}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-gray-500">No slots available for this venue.</p>
+                  )}
+                </div>
+
+                <div className="text-center my-4">
+                    <p className="text-lg">Total Price: <span className="font-bold text-green-600">₹{totalCost}</span></p>
+                </div>
+
+                <button onClick={handleBooking} className="w-full bg-green-600 text-white font-bold py-3 rounded-lg hover:bg-green-700 transition-colors disabled:bg-gray-400" disabled={!selectedSlot}>
+                  Confirm Booking
+                </button>
+                {bookingStatus && <p className="text-center mt-4 text-sm font-semibold">{bookingStatus}</p>}
+              </div>
+            ) : (
+              // --- DETAILS VIEW ---
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mt-6">
+                <div className="md:col-span-2 space-y-4">
+                  <div><h3 className="font-semibold text-lg text-gray-700">Sport(s)</h3><p className="text-gray-600">{venue.sport}</p></div>
+                  <div><h3 className="font-semibold text-lg text-gray-700">Address</h3><p className="text-gray-600">{venue.address}</p></div>
+                  <d
